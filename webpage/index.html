@@ -186,18 +186,19 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     </section>
     <section class="card">
       <div class="eyebrow">Optional</div>
-      <h2>Reference Register</h2>
-      <p class="muted">Contracts, lead times, DR seats, site distances and personnel. Without it, the eligibility (SLCC) and lead-time gates show Unverified.</p>
+      <h2>Reference Register and documents</h2>
+      <p class="muted">Contracts, lead times, DR seats, site distances, personnel and their proof. Without them, the eligibility (SLCC) and lead-time gates show Unverified.</p>
       <div id="latest-reg"></div>
       <div class="row">
-        <button class="btn secondary" type="button" id="reg-link-files">Link register files</button>
-        <button class="btn secondary" type="button" id="reg-link-folder">Link a folder</button>
+        <button class="btn" type="button" id="reg-link-folder">Link a folder</button>
+        <button class="btn secondary" type="button" id="reg-link-files">Link files</button>
       </div>
-      <input id="reg-files" type="file" accept=".xlsx" multiple hidden>
+      <input id="reg-files" type="file" multiple hidden>
       <input id="reg-folder" type="file" webkitdirectory directory multiple hidden>
       <div id="reg-err" class="notice red" role="alert" hidden></div>
+      <p id="reg-progress" class="small" aria-live="polite" hidden></p>
       <div id="reg-linked"></div>
-      <p class="source">Pick one or more .xlsx files, or a folder that holds them, from your computer. The page reads every register sheet it finds (Contracts, Lead Times, Personnel, DR Seats &amp; Office, Site Distances) and merges them. When an ID appears in more than one file, the file picked last wins. Link again after you update the files.</p>
+      <p class="source">Link one folder from your computer; every file in it and its subfolders is used. Register workbooks (sheets Contracts, Lead Times, Personnel, DR Seats &amp; Office, Site Distances) are merged as they are. Other files (PDF including scanned, Word, PowerPoint, Excel, CSV, text, images) are reference documents: Claude reads them when you click Read documents or when a run starts, takes out contracts, lead times, personnel, DR seats and distances with the file named as the source, and writes a short summary that ratings can cite (DOC-01, DOC-02, …). Rows read by Claude are marked "verify". Files the browser cannot read are listed as skipped. Link again after you change the folder.</p>
     </section>
   </div>
 
@@ -316,6 +317,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
 <script src="bq-core.js"></script>
 <script src="bq-docs.js"></script>
 <script src="bq-ai.js"></script>
+<script src="bq-ref.js"></script>
 <script>
 (() => {
   // Who may use the tool: defaults until the owner saves Settings. The page owner can always open it.
@@ -498,13 +500,24 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
   }
   function renderLinked() {
     const r = S.register;
-    if (!r || !r.files) { $("reg-linked").innerHTML = ""; return; }
-    const sheets = BQ.REGISTER_SHEETS;
-    $("reg-linked").innerHTML = `<div class="scroll"><table class="data"><thead><tr><th>Linked file</th>${sheets.map((s) => `<th class="num">${esc(s)}</th>`).join("")}</tr></thead><tbody>${
-      r.files.map((f) => `<tr><td>${esc(f.name)}${f.note ? ` <span class="tag amber">${esc(f.note)}</span>` : ""}</td>${sheets.map((s) => `<td class="num">${f.counts[s] || 0}</td>`).join("")}</tr>`).join("")
-    }<tr><td><strong>Merged</strong></td>${sheets.map((s) => `<td class="num"><strong>${(r.rows[s] || []).length}</strong></td>`).join("")}</tr></tbody></table></div>` +
-      (r.dupes && r.dupes.length ? `<p class="small">IDs found in more than one file (the later file was used): ${esc(r.dupes.slice(0, 12).join(", "))}${r.dupes.length > 12 ? "…" : ""}</p>` : "");
+    if (!r || !r.linked) { $("reg-linked").innerHTML = ""; return; }
+    const L = r.linked, m = r.merged, sheets = BQ.REGISTER_SHEETS;
+    const unread = L.docs.filter((d) => !d.read && (d.text || d.images.length)).length;
+    const docState = (d) => d.read ? tag("Comply").replace("Comply", "read") : d.readError ? '<span class="tag red">not read</span>'
+      : (d.text || d.images.length) ? '<span class="tag amber">to read</span>' : '<span class="tag neutral">needs the file again</span>';
+    let html = `<div class="scroll"><table class="data"><thead><tr><th>File</th><th>Type</th><th>Used as</th><th>Status</th></tr></thead><tbody>` +
+      L.registers.map((f) => `<tr><td>${esc(f.name)}</td><td>Register workbook</td><td>${sheets.filter((s) => f.counts[s]).map((s) => `${esc(s)} ${f.counts[s]}`).join(", ") || "no rows"}</td><td>${tag("Comply").replace("Comply", "merged")}</td></tr>`).join("") +
+      L.docs.map((d) => `<tr><td>${esc(d.name)}${d.note ? ` <span class="small">(${esc(d.note)})</span>` : ""}</td><td>${esc(d.kind)}</td><td class="mono">${esc(d.id)}${d.read ? ` · ${countRows(d)} row(s)` : ""}</td><td>${docState(d)}</td></tr>`).join("") +
+      L.skipped.map((x) => `<tr><td>${esc(x.name)}</td><td>-</td><td>Skipped: ${esc(x.reason)}</td><td><span class="tag neutral">skipped</span></td></tr>`).join("") +
+      `</tbody></table></div>`;
+    html += `<div class="scroll" style="margin-top:12px"><table class="data"><thead><tr><th>Register used</th>${sheets.map((s) => `<th class="num">${esc(s)}</th>`).join("")}<th class="num">Documents</th></tr></thead><tbody>
+      <tr><td>Merged</td>${sheets.map((s) => `<td class="num">${m.rows[s].length}</td>`).join("")}<td class="num">${L.docs.length}</td></tr></tbody></table></div>`;
+    if (m.dupes.length) html += `<p class="small">IDs in more than one register workbook (the later file was used): ${esc(m.dupes.slice(0, 12).join(", "))}${m.dupes.length > 12 ? "…" : ""}</p>`;
+    if (m.extractedCount) html += `<p class="small">${m.extractedCount} row(s) were taken from documents by Claude (IDs with X, e.g. C-X01). Their source is marked "read by Claude: verify".</p>`;
+    if (unread) html += `<div class="row"><button class="btn secondary" type="button" id="reg-read">Read ${unread} document(s) with Claude</button><span class="small">Or leave it: a run reads them first.</span></div>`;
+    $("reg-linked").innerHTML = html;
   }
+  const countRows = (d) => Object.values(d.extracted || {}).reduce((s, a) => s + (a || []).length, 0);
   const readWb = (file) => file.arrayBuffer().then((buf) => XLSX.read(new Uint8Array(buf), { type: "array", cellDates: true }));
   function plainDates(rows) {
     const f = (v) => (v instanceof Date ? `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, "0")}-${String(v.getDate()).padStart(2, "0")}` : v);
@@ -558,46 +571,53 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
   $("reg-files").addEventListener("change", () => linkRegister([...$("reg-files").files]));
   $("reg-folder").addEventListener("change", () => linkRegister([...$("reg-folder").files]));
   async function linkRegister(all) {
-    const files = all.filter((f) => /\.xlsx$/i.test(f.name) && !f.name.startsWith("~$"));
-    if (!files.length) return err("reg-err", all.length ? "No .xlsx files were found in what you picked." : "No files were picked.");
-    if (typeof XLSX === "undefined") return err("reg-err", "The spreadsheet reader did not load. Reload the page.");
-    files.sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name));
-    const rows = {}; BQ.REGISTER_SHEETS.forEach((s) => (rows[s] = []));
-    const seen = {}, dupes = [], used = [], digests = [];
-    for (const f of files) {
-      const label = f.webkitRelativePath || f.name;
-      let wb;
-      try { wb = await readWb(f); } catch (e) { used.push({ name: label, counts: {}, note: "could not be read" }); continue; }
-      if (!BQ.REGISTER_SHEETS.some((s) => wb.SheetNames.includes(s))) { used.push({ name: label, counts: {}, note: "no register sheets" }); continue; }
-      const reg = plainDates(BQ.loadRegister(XLSX, wb).rows);
-      const counts = {};
-      for (const s of BQ.REGISTER_SHEETS) {
-        counts[s] = reg[s].length;
-        for (const r of reg[s]) {
-          const id = String(r.ID).trim();
-          if (seen[id]) { dupes.push(id); const [ps, idx] = seen[id]; rows[ps][idx] = null; }
-          seen[id] = [s, rows[s].length]; rows[s].push(r);
-        }
-      }
-      used.push({ name: label, counts });
-      digests.push(`# From ${label}\n` + BQ.registerDigest(XLSX, wb));
-    }
-    for (const s of BQ.REGISTER_SHEETS) rows[s] = rows[s].filter(Boolean);
-    if (!used.some((u) => Object.keys(u.counts).length)) return err("reg-err", "None of these files has register sheets (Contracts, Lead Times, Personnel, DR Seats & Office, Site Distances).");
+    if (!all.length) return err("reg-err", "No files were picked.");
+    if (typeof XLSX === "undefined" || typeof JSZip === "undefined" || typeof pdfjsLib === "undefined") return err("reg-err", "The file readers did not load. Reload the page.");
     err("reg-err");
-    const good = used.filter((u) => !u.note);
-    const name = good.length === 1 ? good[0].name : `${good.length} linked files`;
-    S.register = { name, rows, digest: digests.join("\n\n"), files: used, dupes: [...new Set(dupes)] };
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    const pr = $("reg-progress"); pr.hidden = false;
+    const top = (all[0].webkitRelativePath || "").split("/")[0];
+    let linked;
+    try {
+      linked = await BQRef.readFolder(all, { XLSX, JSZip, pdfjsLib, onProgress: (i, n, name) => (pr.textContent = `Reading file ${i} of ${n}: ${name}`) });
+    } catch (e) { pr.hidden = true; return err("reg-err", "The files could not be read. Try again."); }
+    pr.hidden = true;
+    if (!linked.registers.length && !linked.docs.length) return err("reg-err", "Nothing in what you picked could be read (" + linked.skipped.length + " file(s) skipped).");
+    const name = top ? `folder ${top} (${all.length} files)` : (all.length === 1 ? all[0].name : `${all.length} linked files`);
+    setRegister(name, linked);
+    saveRegister();
+  }
+  function setRegister(name, linked) {
+    S.register = { name, linked, merged: BQRef.merge(linked) };
     renderSpecPage();
-    if (S.db) {
-      try {
-        await putParts("shared/register", { name, files: good.map((u) => u.name), uploadedBy: S.uid || null }, { rows, digest: S.register.digest, files: used, dupes: S.register.dupes });
-        S.latestReg = (await S.db.doc("shared/register").get()).data();
-      } catch (e) { /* kept for this session */ }
-    }
+  }
+  async function saveRegister() {
+    if (!S.db || !S.register) return;
+    try {
+      const L = S.register.linked;
+      await putParts("shared/register", { name: S.register.name, files: L.registers.length + L.docs.length + L.skipped.length, uploadedBy: S.uid || null }, BQRef.toSaved(L));
+      S.latestReg = (await S.db.doc("shared/register").get()).data();
+    } catch (e) { /* kept for this session */ }
+  }
+  async function readRefDocs(onProgress, signal) {
+    const limits = await S.sample.limits().catch(() => null);
+    const failures = await BQRef.readDocsWithClaude(S.register.linked.docs, { sample: S.sample, limits, signal, onProgress });
+    S.register.merged = BQRef.merge(S.register.linked);
+    saveRegister();
+    return failures;
+  }
+  async function readDocsClick() {
+    if (!S.sample) return err("reg-err", "Claude is not available in this view. Open the page in claude.ai in a browser.");
+    const btn = $("reg-read"); if (btn) btn.disabled = true;
+    const pr = $("reg-progress"); pr.hidden = false; pr.textContent = "Asking Claude to read the documents…";
+    try {
+      const f = await readRefDocs((i, n, name) => (pr.textContent = `Claude read ${i} of ${n}: ${name}`), new AbortController().signal);
+      pr.textContent = f.length ? `${f.length} document(s) could not be read; a run will try them again.` : "All documents read.";
+    } catch (e) { pr.textContent = BQAI.ERR_COPY[e && e.code] || "Claude could not read the documents. Try again later."; }
+    renderSpecPage();
   }
   async function useLatestReg() {
-    try { const got = await getParts("shared/register"); if (!got) throw 0; S.register = { name: got.meta.name, rows: got.obj.rows, digest: got.obj.digest, files: got.obj.files, dupes: got.obj.dupes }; renderSpecPage(); }
+    try { const got = await getParts("shared/register"); if (!got || !got.obj.docs) throw 0; setRegister(got.meta.name, BQRef.fromSaved(got.obj)); }
     catch (e) { err("reg-err", "The latest register could not be loaded. Upload it instead."); }
   }
 
@@ -605,9 +625,9 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
   $("pdfs").addEventListener("change", () => {
     $("pdf-list").innerHTML = [...$("pdfs").files].map((f) => `<li>${esc(f.name)} (${(f.size / 1048576).toFixed(1)} MB)</li>`).join("");
   });
-  const STAGES = [["pdf", "Read the PDF files"], ["terms", "Bid terms"], ["requirements", "Technical requirements"], ["bulletins", "Bid bulletins"],
-    ["ratings", "Rate each site"], ["gates", "Gates, evidence checks and results"]];
-  const WEIGHT = { pdf: [0, 12], terms: [12, 18], requirements: [18, 55], bulletins: [55, 62], ratings: [62, 95], gates: [95, 100] };
+  const STAGES = [["pdf", "Read the PDF files"], ["refs", "Reference documents"], ["terms", "Bid terms"], ["requirements", "Technical requirements"],
+    ["bulletins", "Bid bulletins"], ["ratings", "Rate each site"], ["gates", "Gates, evidence checks and results"]];
+  const WEIGHT = { pdf: [0, 10], refs: [10, 16], terms: [16, 20], requirements: [20, 55], bulletins: [55, 62], ratings: [62, 95], gates: [95, 100] };
   function stage(key, state, text) {
     const li = $("stage-" + key); if (!li) return;
     li.querySelector(".st").innerHTML = state === "done" ? '<span class="tag green">done</span>' : state === "run" ? '<span class="tag amber">running</span>' :
@@ -656,9 +676,17 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
         if (S.abort.signal.aborted) throw { code: "cancelled" };
       }
       progress("pdf", total, total, `Read ${total} file(s): ${docs.reduce((s, d) => s + d.pages.length, 0)} pages, ${docs.reduce((s, d) => s + d.scanned.length, 0)} scanned`);
+      const refFailures = [];
+      if (S.register && S.register.linked.docs.some((d) => !d.read && (d.text || d.images.length))) {
+        progress("refs", 0, 1, "Reading the reference documents");
+        const f = await readRefDocs((i, n, name) => progress("refs", i, n, `Reading reference documents (${i}/${n}): ${name}`), S.abort.signal);
+        f.forEach((x) => { refFailures.push({ label: "reference " + x.label }); logLine(`Skipped: reference ${x.label}`); });
+      }
+      progress("refs", 1, 1, S.register ? `Reference: ${S.register.linked.registers.length} register workbook(s), ${S.register.linked.docs.length} document(s)` : "No Reference Register linked");
       const spec = S.confirmed;
       const res = await BQAI.qualify({ sample: S.sample, limits, signal: S.abort.signal, docs, specs: spec.specs, specsMd: BQ.specsMarkdown(spec.specs),
-        regDigest: S.register ? S.register.digest : "", progress, log: logLine });
+        regDigest: S.register ? S.register.merged.digest : "", progress, log: logLine });
+      res.failures = refFailures.concat(res.failures);
       progress("gates", 0, 1, "Checking gates and evidence");
       S.result = finish(res, docs);
       progress("gates", 1, 1, "Done");
@@ -683,8 +711,8 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     const nPartner = reqs.filter((r) => r.scope === "Partner").length;
     if (bid.subcontracting === "Not allowed" && nPartner) assessment.flags.unshift({ reference: "BDS 8.1",
       flag: `Subcontracting is not allowed, while ${nPartner} requirement rows are partner equipment, software or integration. VITRO would supply these as prime or bid as a joint venture.` });
-    const regRows = S.register ? S.register.rows : {};
-    const register = { rows: regRows, byId: byIdOf(regRows) };
+    const regRows = S.register ? S.register.merged.rows : {};
+    const register = { rows: regRows, byId: S.register ? S.register.merged.byId : {} };
     let gates;
     if (bid.abc_php) {
       gates = { gate1_slcc: BQ.gate1(regRows, bid.abc_php, BQ.asDate(bid.bid_deadline), bid.slcc_window_years || 5, !!bid.slcc_excludes_ongoing_recurring),
@@ -773,6 +801,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     const t = e.target.closest("[data-run]"); if (t) return openRun(t.dataset.run);
     if (e.target.closest("#use-latest")) return useLatest();
     if (e.target.closest("#use-latest-reg")) return useLatestReg();
+    if (e.target.closest("#reg-read")) return readDocsClick();
     if (e.target.closest("#reg-clear")) { S.register = null; renderSpecPage(); }
   });
   start();

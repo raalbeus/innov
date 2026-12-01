@@ -85,18 +85,20 @@ question to ask when rating is Clarify, else "".`;
   const utf8 = (s) => new TextEncoder().encode(s).length;
 
   // ------------------------------------------------------------ PDF reading
-  async function readPdf(pdfjsLib, file, onPage) {
+  async function readPdf(pdfjsLib, file, onPage, opts) {
+    const maxScanned = (opts && opts.maxScanned) || Infinity, maxPages = (opts && opts.maxPages) || Infinity;
     const buf = await file.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: buf, isEvalSupported: false }).promise;
     const pages = [];
-    for (let i = 1; i <= pdf.numPages; i++) {
+    let scannedCount = 0;
+    for (let i = 1; i <= Math.min(pdf.numPages, maxPages); i++) {
       const page = await pdf.getPage(i);
       const tc = await page.getTextContent();
       let text = "";
       for (const it of tc.items) { text += it.str; text += it.hasEOL ? "\n" : " "; }
       text = text.replace(/[ \t]+\n/g, "\n").trim();
       let image = null;
-      if (text.replace(/\s/g, "").length < MIN_TEXT_CHARS) {
+      if (text.replace(/\s/g, "").length < MIN_TEXT_CHARS && scannedCount++ < maxScanned) {
         const vp = page.getViewport({ scale: 110 / 72 });
         const canvas = document.createElement("canvas");
         canvas.width = Math.ceil(vp.width); canvas.height = Math.ceil(vp.height);
@@ -110,9 +112,10 @@ question to ask when rating is Clarify, else "".`;
       page.cleanup();
       if (onPage) onPage(i, pdf.numPages);
     }
+    const totalPages = pdf.numPages;
     await pdf.destroy();
     const first = pages.slice(0, 3).map((p) => p.text).join("\n");
-    const doc = { file: file.name, pages, type: BQ.docType(file.name, first), scanned: pages.filter((p) => p.image).map((p) => p.n) };
+    const doc = { file: file.name, pages, totalPages, type: BQ.docType(file.name, first), scanned: pages.filter((p) => p.image).map((p) => p.n) };
     doc.hits = BQ.hits(pages.map((p) => p.text));
     return doc;
   }
