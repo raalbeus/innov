@@ -1,10 +1,12 @@
 # Bid qualification web page (claude.ai)
 
 INTERNAL. The bid qualification tool as a claude.ai page: no server, no Microsoft 365, no extra cost.
-Consultants open the link while signed in to claude.ai. **Settings** (owner and editors only) turns the
+Consultants open the link while signed in to claude.ai. **Settings** (owner and admins only) turns the
 company sign-in check on or off and edits the allowed domains and addresses (stored in `settings/access`;
 db rule: everyone reads, only admins write). The check fails closed: if settings cannot be read, it stays on.
-The owner and editors can always open the page.
+The owner and admins can always open the page. **Admins** are assigned by email in Settings; to save
+changes an admin also needs Edit access to the page (claude.ai Share menu), because the database rule only
+lets editors write `settings/`. An admin without it sees Settings read-only, with that explanation.
 
 Flow: sign in (claude.ai) -> Specifications Table (upload or reuse the latest, review, confirm; optional
 Reference Register: link several files or a folder, merged by ID) -> bid PDFs -> Claude reads the documents with the consultant's own claude.ai usage ->

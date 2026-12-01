@@ -138,13 +138,22 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     <section class="card">
       <div class="eyebrow">Settings</div>
       <h1>Access</h1>
-      <p class="muted">Only the page owner and editors see this page. Changes apply to everyone the next time they open the link.</p>
+      <p class="muted">Only the page owner and admins see this page. Changes apply to everyone the next time they open the link.</p>
+      <div id="set-noedit" class="notice amber" hidden>You are an admin, but your claude.ai access to this page does not include editing, so you cannot save changes. Ask the page owner to share the page with you with Edit access (Share menu), then reload.</div>
       <label class="switch" for="set-signin"><input type="checkbox" id="set-signin"> Require company sign-in</label>
       <p class="small" id="set-signin-help"></p>
       <label for="set-domains">Allowed email domains (one per line)</label>
       <textarea id="set-domains" rows="2" spellcheck="false"></textarea>
       <label for="set-emails">Also allow these addresses (one per line)</label>
       <textarea id="set-emails" rows="4" spellcheck="false" placeholder="name@example.com"></textarea>
+    </section>
+    <section class="card">
+      <div class="eyebrow">Access control</div>
+      <h2>Admins</h2>
+      <p class="muted">Admins can open Settings, change the sign-in check, the allowed addresses and this list, and can always use the tool. The page owner is always an admin.</p>
+      <label for="set-admins">Admin email addresses (one per line)</label>
+      <textarea id="set-admins" rows="4" spellcheck="false" placeholder="name@vitrodc.com"></textarea>
+      <p class="small">To save changes, an admin also needs Edit access to this page: open the Share menu and give each admin Edit access. Without it they can see Settings but not save.</p>
       <div id="set-err" class="notice red" role="alert" hidden></div>
       <div id="set-ok" class="notice green" role="status" hidden></div>
       <div class="row"><button class="btn" type="button" id="set-save">Save settings</button></div>
@@ -310,7 +319,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
 <script>
 (() => {
   // Who may use the tool: defaults until the owner saves Settings. The page owner can always open it.
-  const DEFAULT_SETTINGS = { signInRequired: true, domains: ["vitrodc.com"], emails: [] };
+  const DEFAULT_SETTINGS = { signInRequired: true, domains: ["vitrodc.com"], emails: [], admins: [] };
   const PART_CHARS = 60000;    // stored JSON is split into records well under the 256 KiB limit
 
   const $ = (id) => document.getElementById(id);
@@ -332,7 +341,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     $("st2").className = (v === "spec" || v === "review") ? "current" : (S.confirmed ? "done" : "");
     $("st3").className = v === "bid" ? "current" : (S.confirmed ? "" : "locked");
     $("lock").hidden = !!S.confirmed;
-    if (v === "settings" && !S.canEdit) v = "home";
+    if (v === "settings" && !S.isAdmin) v = "home";
     if (v === "home") renderHome();
     if (v === "spec") renderSpecPage();
     if (v === "settings") renderSettings();
@@ -356,10 +365,11 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     S.settings = await loadSettings();
     const st = S.settings;
     const listed = email && (st.domains.includes(domain) || st.emails.includes(email));
-    const allowed = owner || canEdit || !st.signInRequired || listed;
-    $("who").textContent = email || (owner ? "Page owner" : "");
+    S.isAdmin = owner || (!!email && st.admins.includes(email));
+    const allowed = owner || S.isAdmin || canEdit || !st.signInRequired || listed;
+    $("who").textContent = (email || (owner ? "Page owner" : "")) + (S.isAdmin ? " (admin)" : "");
     $("signin-off").hidden = st.signInRequired;
-    $("open-settings").hidden = !canEdit;
+    $("open-settings").hidden = !S.isAdmin;
     if (!allowed) {
       $("denied-msg").textContent = email ? `You are signed in to claude.ai as ${email}.` : "Your claude.ai account did not share an email address with this page.";
       return show("denied");
@@ -394,7 +404,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
       if (!d.exists) return Object.assign({}, DEFAULT_SETTINGS);
       const x = d.data();
       return { signInRequired: x.signInRequired !== false, domains: cleanList(x.domains, DOMAIN_RE).length ? cleanList(x.domains, DOMAIN_RE) : DEFAULT_SETTINGS.domains.slice(),
-        emails: cleanList(x.emails, EMAIL_RE) };
+        emails: cleanList(x.emails, EMAIL_RE), admins: cleanList(x.admins, EMAIL_RE) };
     } catch (e) { return Object.assign({}, DEFAULT_SETTINGS); }
   }
   function renderSettings() {
@@ -402,6 +412,9 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     $("set-signin").checked = st.signInRequired;
     $("set-domains").value = st.domains.join("\n");
     $("set-emails").value = st.emails.join("\n");
+    $("set-admins").value = st.admins.join("\n");
+    $("set-noedit").hidden = S.canEdit;
+    $("set-save").disabled = !S.canEdit;
     signinHelp(); err("set-err"); $("set-ok").hidden = true;
   }
   function signinHelp() {
@@ -416,18 +429,20 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     const lines = (id) => $(id).value.split(/[\s,;]+/).filter(Boolean);
     const domains = cleanList(lines("set-domains"), DOMAIN_RE), emails = cleanList(lines("set-emails"), EMAIL_RE);
     const badD = lines("set-domains").filter((x) => !DOMAIN_RE.test(x.trim().toLowerCase().replace(/^@/, "")));
-    const badE = lines("set-emails").filter((x) => !EMAIL_RE.test(x.trim().toLowerCase()));
+    const badE = lines("set-emails").concat(lines("set-admins")).filter((x) => !EMAIL_RE.test(x.trim().toLowerCase()));
     if (badD.length || badE.length) return err("set-err", "Fix these entries: " + badD.concat(badE).join(", "));
+    const admins = cleanList(lines("set-admins"), EMAIL_RE);
+    if (!S.owner && S.email && !admins.includes(S.email)) return err("set-err", "You cannot remove yourself from the admins. Ask the page owner or another admin.");
     if ($("set-signin").checked && !domains.length && !emails.length) return err("set-err", "Add at least one domain or address, or turn the sign-in check off.");
     if (!S.db) return err("set-err", "Settings cannot be saved in this view. Open the page in claude.ai.");
-    const next = { signInRequired: $("set-signin").checked, domains, emails, updatedAt: Date.now(), updatedBy: S.uid || null };
+    const next = { signInRequired: $("set-signin").checked, domains, emails, admins, updatedAt: Date.now(), updatedBy: S.uid || null };
     try {
       await S.db.doc("settings/access").set(next);
-      S.settings = { signInRequired: next.signInRequired, domains: domains.length ? domains : DEFAULT_SETTINGS.domains.slice(), emails };
+      S.settings = { signInRequired: next.signInRequired, domains: domains.length ? domains : DEFAULT_SETTINGS.domains.slice(), emails, admins };
       $("signin-off").hidden = next.signInRequired;
       renderSettings();
       $("set-ok").textContent = `Saved. Sign-in check is ${next.signInRequired ? "on" : "off"}.`; $("set-ok").hidden = false;
-    } catch (e) { err("set-err", `Settings could not be saved (${(e && e.code) || "error"}). Only the page owner and editors can change them.`); }
+    } catch (e) { err("set-err", `Settings could not be saved (${(e && e.code) || "error"}). Saving needs Edit access to this page: ask the page owner to give it to you from the Share menu.`); }
   });
 
   async function loadShared() {
