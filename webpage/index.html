@@ -90,12 +90,19 @@ ol.questions { padding-left: 20px; margin: 8px 0; }
 ol.questions li { margin-bottom: 10px; }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; }
 .split > * { min-width: 0; }
+textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); font: 13px/20px var(--font-mono); background: var(--white); color: var(--ink); resize: vertical; }
+label.switch { display: flex; align-items: center; gap: 10px; font-size: 15px; margin-top: 16px; cursor: pointer; }
+label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
 @media (prefers-reduced-motion: reduce) { .meter-fill { transition: none; } }
 </style>
 
 <header class="bar gut">
   <div><div class="eyebrow">VITRO Data Centers</div><div class="brand-name">Bid Qualification</div></div>
-  <div class="who" id="who"></div>
+  <div class="row" style="margin:0">
+    <span class="tag amber" id="signin-off" hidden>Sign-in check off</span>
+    <span class="who" id="who"></span>
+    <button class="btn-link" type="button" id="open-settings" hidden>Settings</button>
+  </div>
 </header>
 
 <main class="gut">
@@ -126,6 +133,25 @@ ol.questions li { margin-bottom: 10px; }
     <p class="small">Sign in to claude.ai with your @vitrodc.com account, or ask the page owner to add your address.</p>
   </section>
 
+  <div id="v-settings" class="stack" hidden>
+    <p class="small" style="margin:0"><button class="btn-link" type="button" data-go="home">Back to home</button></p>
+    <section class="card">
+      <div class="eyebrow">Settings</div>
+      <h1>Access</h1>
+      <p class="muted">Only the page owner and editors see this page. Changes apply to everyone the next time they open the link.</p>
+      <label class="switch" for="set-signin"><input type="checkbox" id="set-signin"> Require company sign-in</label>
+      <p class="small" id="set-signin-help"></p>
+      <label for="set-domains">Allowed email domains (one per line)</label>
+      <textarea id="set-domains" rows="2" spellcheck="false"></textarea>
+      <label for="set-emails">Also allow these addresses (one per line)</label>
+      <textarea id="set-emails" rows="4" spellcheck="false" placeholder="name@example.com"></textarea>
+      <div id="set-err" class="notice red" role="alert" hidden></div>
+      <div id="set-ok" class="notice green" role="status" hidden></div>
+      <div class="row"><button class="btn" type="button" id="set-save">Save settings</button></div>
+      <p class="source">Everyone still opens the page through claude.ai, and only people you share the link with can open it. The sign-in check decides who may use the tool once they are in.</p>
+    </section>
+  </div>
+
   <div id="v-home" class="stack" hidden>
     <section class="card"><div class="eyebrow">Next step</div><div id="home-next"></div></section>
     <section class="card">
@@ -154,10 +180,15 @@ ol.questions li { margin-bottom: 10px; }
       <h2>Reference Register</h2>
       <p class="muted">Contracts, lead times, DR seats, site distances and personnel. Without it, the eligibility (SLCC) and lead-time gates show Unverified.</p>
       <div id="latest-reg"></div>
-      <label for="reg-file">Upload a Reference Register (.xlsx)</label>
-      <input id="reg-file" type="file" accept=".xlsx">
+      <div class="row">
+        <button class="btn secondary" type="button" id="reg-link-files">Link register files</button>
+        <button class="btn secondary" type="button" id="reg-link-folder">Link a folder</button>
+      </div>
+      <input id="reg-files" type="file" accept=".xlsx" multiple hidden>
+      <input id="reg-folder" type="file" webkitdirectory directory multiple hidden>
       <div id="reg-err" class="notice red" role="alert" hidden></div>
-      <div class="row"><button class="btn secondary" type="button" id="reg-check">Upload register</button></div>
+      <div id="reg-linked"></div>
+      <p class="source">Pick one or more .xlsx files, or a folder that holds them, from your computer. The page reads every register sheet it finds (Contracts, Lead Times, Personnel, DR Seats &amp; Office, Site Distances) and merges them. When an ID appears in more than one file, the file picked last wins. Link again after you update the files.</p>
     </section>
   </div>
 
@@ -278,9 +309,8 @@ ol.questions li { margin-bottom: 10px; }
 <script src="bq-ai.js"></script>
 <script>
 (() => {
-  // Who may use the tool. The page owner can always open it.
-  const ALLOWED_DOMAINS = ["vitrodc.com"];
-  const ALLOWED_EMAILS = [];   // extra addresses, lower case, e.g. "name@example.com"
+  // Who may use the tool: defaults until the owner saves Settings. The page owner can always open it.
+  const DEFAULT_SETTINGS = { signInRequired: true, domains: ["vitrodc.com"], emails: [] };
   const PART_CHARS = 60000;    // stored JSON is split into records well under the 256 KiB limit
 
   const $ = (id) => document.getElementById(id);
@@ -291,7 +321,7 @@ ol.questions li { margin-bottom: 10px; }
   const tag = (v, big) => `<span class="tag ${tagClass(v)}${big ? " big" : ""}">${esc(v)}</span>`;
   const fmtDate = (ms) => { const d = new Date(ms); return isNaN(d) ? "" : d.toISOString().slice(0, 16).replace("T", " "); };
   const S = { view: "check", confirmed: null, candidate: null, register: null, latestSpec: null, latestReg: null, result: null, files: null };
-  const VIEWS = ["check", "outside", "denied", "home", "spec", "review", "bid", "run", "results"];
+  const VIEWS = ["check", "outside", "denied", "settings", "home", "spec", "review", "bid", "run", "results"];
 
   function show(v) {
     if (v === "bid" && !S.confirmed) { v = "spec"; $("spec-note").hidden = false; } else if (v === "spec") $("spec-note").hidden = true;
@@ -302,8 +332,10 @@ ol.questions li { margin-bottom: 10px; }
     $("st2").className = (v === "spec" || v === "review") ? "current" : (S.confirmed ? "done" : "");
     $("st3").className = v === "bid" ? "current" : (S.confirmed ? "" : "locked");
     $("lock").hidden = !!S.confirmed;
+    if (v === "settings" && !S.canEdit) v = "home";
     if (v === "home") renderHome();
     if (v === "spec") renderSpecPage();
+    if (v === "settings") renderSettings();
     if (v === "bid") $("bid-spec").innerHTML = `Rating against <strong>${esc(S.confirmed.name)}</strong> (${S.confirmed.summary.sites.length} sites, ${S.confirmed.summary.rows} rows)` +
       (S.register ? `, with Reference Register <strong>${esc(S.register.name)}</strong>` : ", without a Reference Register") +
       `. <button class="btn-link" type="button" data-go="spec">Change</button>`;
@@ -315,18 +347,24 @@ ol.questions li { margin-bottom: 10px; }
   async function start() {
     const user = await cap("user");
     if (!user) return show("outside");
-    let me = null, owner = false;
-    try { me = await user.me(); owner = await user.isOwner(); } catch (e) { /* treated as unknown */ }
+    let me = null, owner = false, canEdit = false;
+    try { me = await user.me(); owner = await user.isOwner(); canEdit = owner || !!(await user.canEdit()); } catch (e) { /* treated as unknown */ }
     const email = String((me && me.email) || "").toLowerCase();
     const domain = email.split("@")[1] || "";
-    S.uid = me && me.id; S.email = email; S.owner = owner;
-    const allowed = owner || (email && (ALLOWED_DOMAINS.includes(domain) || ALLOWED_EMAILS.includes(email)));
+    S.uid = me && me.id; S.email = email; S.owner = owner; S.canEdit = canEdit;
+    S.db = await cap("db");
+    S.settings = await loadSettings();
+    const st = S.settings;
+    const listed = email && (st.domains.includes(domain) || st.emails.includes(email));
+    const allowed = owner || canEdit || !st.signInRequired || listed;
     $("who").textContent = email || (owner ? "Page owner" : "");
+    $("signin-off").hidden = st.signInRequired;
+    $("open-settings").hidden = !canEdit;
     if (!allowed) {
       $("denied-msg").textContent = email ? `You are signed in to claude.ai as ${email}.` : "Your claude.ai account did not share an email address with this page.";
       return show("denied");
     }
-    S.db = await cap("db"); S.sample = await cap("sample"); S.downloads = await cap("downloads");
+    S.sample = await cap("sample"); S.downloads = await cap("downloads");
     show("home");
     loadShared();
   }
@@ -345,6 +383,53 @@ ol.questions li { margin-bottom: 10px; }
     return { meta: m, obj: JSON.parse(json) };
   }
   const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej({ code: "timeout" }), ms))]);
+  // ------------------------------------------------------------ settings (owner and editors write; everyone reads)
+  const cleanList = (arr, re) => [...new Set((arr || []).map((x) => String(x).trim().toLowerCase().replace(/^@/, "")).filter((x) => re.test(x)))];
+  const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/, EMAIL_RE = /^[^@\s]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+  async function loadSettings() {
+    // Fail closed: if the settings cannot be read, the sign-in check stays on.
+    if (!S.db) return Object.assign({}, DEFAULT_SETTINGS);
+    try {
+      const d = await withTimeout(S.db.doc("settings/access").get(), 10000);
+      if (!d.exists) return Object.assign({}, DEFAULT_SETTINGS);
+      const x = d.data();
+      return { signInRequired: x.signInRequired !== false, domains: cleanList(x.domains, DOMAIN_RE).length ? cleanList(x.domains, DOMAIN_RE) : DEFAULT_SETTINGS.domains.slice(),
+        emails: cleanList(x.emails, EMAIL_RE) };
+    } catch (e) { return Object.assign({}, DEFAULT_SETTINGS); }
+  }
+  function renderSettings() {
+    const st = S.settings;
+    $("set-signin").checked = st.signInRequired;
+    $("set-domains").value = st.domains.join("\n");
+    $("set-emails").value = st.emails.join("\n");
+    signinHelp(); err("set-err"); $("set-ok").hidden = true;
+  }
+  function signinHelp() {
+    $("set-signin-help").innerHTML = $("set-signin").checked
+      ? "On: only addresses in the domains and list below can use the tool. You and editors can always open it."
+      : '<span class="tag amber">Off</span> Anyone you share the page with can use the tool, whatever their email. Use this for testing only.';
+  }
+  $("set-signin").addEventListener("change", signinHelp);
+  $("open-settings").addEventListener("click", () => show("settings"));
+  $("set-save").addEventListener("click", async () => {
+    $("set-ok").hidden = true;
+    const lines = (id) => $(id).value.split(/[\s,;]+/).filter(Boolean);
+    const domains = cleanList(lines("set-domains"), DOMAIN_RE), emails = cleanList(lines("set-emails"), EMAIL_RE);
+    const badD = lines("set-domains").filter((x) => !DOMAIN_RE.test(x.trim().toLowerCase().replace(/^@/, "")));
+    const badE = lines("set-emails").filter((x) => !EMAIL_RE.test(x.trim().toLowerCase()));
+    if (badD.length || badE.length) return err("set-err", "Fix these entries: " + badD.concat(badE).join(", "));
+    if ($("set-signin").checked && !domains.length && !emails.length) return err("set-err", "Add at least one domain or address, or turn the sign-in check off.");
+    if (!S.db) return err("set-err", "Settings cannot be saved in this view. Open the page in claude.ai.");
+    const next = { signInRequired: $("set-signin").checked, domains, emails, updatedAt: Date.now(), updatedBy: S.uid || null };
+    try {
+      await S.db.doc("settings/access").set(next);
+      S.settings = { signInRequired: next.signInRequired, domains: domains.length ? domains : DEFAULT_SETTINGS.domains.slice(), emails };
+      $("signin-off").hidden = next.signInRequired;
+      renderSettings();
+      $("set-ok").textContent = `Saved. Sign-in check is ${next.signInRequired ? "on" : "off"}.`; $("set-ok").hidden = false;
+    } catch (e) { err("set-err", `Settings could not be saved (${(e && e.code) || "error"}). Only the page owner and editors can change them.`); }
+  });
+
   async function loadShared() {
     if (!S.db) return;
     try { const m = await withTimeout(S.db.doc("shared/spec").get(), 10000); S.latestSpec = m.exists ? m.data() : null; } catch (e) { S.latestSpec = null; }
@@ -392,8 +477,18 @@ ol.questions li { margin-bottom: 10px; }
     const lr = S.latestReg;
     $("latest-reg").innerHTML = S.register
       ? `<div class="notice green">In use: <strong>${esc(S.register.name)}</strong>. <button class="btn-link" type="button" id="reg-clear">Run without a register</button></div>`
-      : lr ? `<div class="notice neutral">Latest register: <strong>${esc(lr.name)}</strong>, uploaded ${esc(fmtDate(lr.savedAt))}. <button class="btn-link" type="button" id="use-latest-reg">Use it</button></div>`
+      : lr ? `<div class="notice neutral">Latest linked register: <strong>${esc(lr.name)}</strong>, saved ${esc(fmtDate(lr.savedAt))}. <button class="btn-link" type="button" id="use-latest-reg">Use it</button></div>`
       : `<p class="small">No register in use.</p>`;
+    renderLinked();
+  }
+  function renderLinked() {
+    const r = S.register;
+    if (!r || !r.files) { $("reg-linked").innerHTML = ""; return; }
+    const sheets = BQ.REGISTER_SHEETS;
+    $("reg-linked").innerHTML = `<div class="scroll"><table class="data"><thead><tr><th>Linked file</th>${sheets.map((s) => `<th class="num">${esc(s)}</th>`).join("")}</tr></thead><tbody>${
+      r.files.map((f) => `<tr><td>${esc(f.name)}${f.note ? ` <span class="tag amber">${esc(f.note)}</span>` : ""}</td>${sheets.map((s) => `<td class="num">${f.counts[s] || 0}</td>`).join("")}</tr>`).join("")
+    }<tr><td><strong>Merged</strong></td>${sheets.map((s) => `<td class="num"><strong>${(r.rows[s] || []).length}</strong></td>`).join("")}</tr></tbody></table></div>` +
+      (r.dupes && r.dupes.length ? `<p class="small">IDs found in more than one file (the later file was used): ${esc(r.dupes.slice(0, 12).join(", "))}${r.dupes.length > 12 ? "…" : ""}</p>` : "");
   }
   const readWb = (file) => file.arrayBuffer().then((buf) => XLSX.read(new Uint8Array(buf), { type: "array", cellDates: true }));
   function plainDates(rows) {
@@ -442,20 +537,52 @@ ol.questions li { margin-bottom: 10px; }
     }
   });
 
-  $("reg-check").addEventListener("click", async () => {
-    const f = $("reg-file").files[0];
-    if (!f || !/\.xlsx$/i.test(f.name)) return err("reg-err", "Choose the Reference Register as an Excel .xlsx file.");
-    let wb; try { wb = await readWb(f); } catch (e) { return err("reg-err", "This file could not be read as an Excel workbook."); }
-    const reg = BQ.loadRegister(XLSX, wb);
-    if (!BQ.REGISTER_SHEETS.some((s) => wb.SheetNames.includes(s))) return err("reg-err", "No register sheets found (Contracts, Lead Times, Personnel, DR Seats & Office, Site Distances).");
+  // Link register files: several workbooks or a whole folder; every register sheet found is merged.
+  $("reg-link-files").addEventListener("click", () => { $("reg-files").value = ""; $("reg-files").click(); });
+  $("reg-link-folder").addEventListener("click", () => { $("reg-folder").value = ""; $("reg-folder").click(); });
+  $("reg-files").addEventListener("change", () => linkRegister([...$("reg-files").files]));
+  $("reg-folder").addEventListener("change", () => linkRegister([...$("reg-folder").files]));
+  async function linkRegister(all) {
+    const files = all.filter((f) => /\.xlsx$/i.test(f.name) && !f.name.startsWith("~$"));
+    if (!files.length) return err("reg-err", all.length ? "No .xlsx files were found in what you picked." : "No files were picked.");
+    if (typeof XLSX === "undefined") return err("reg-err", "The spreadsheet reader did not load. Reload the page.");
+    files.sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name));
+    const rows = {}; BQ.REGISTER_SHEETS.forEach((s) => (rows[s] = []));
+    const seen = {}, dupes = [], used = [], digests = [];
+    for (const f of files) {
+      const label = f.webkitRelativePath || f.name;
+      let wb;
+      try { wb = await readWb(f); } catch (e) { used.push({ name: label, counts: {}, note: "could not be read" }); continue; }
+      if (!BQ.REGISTER_SHEETS.some((s) => wb.SheetNames.includes(s))) { used.push({ name: label, counts: {}, note: "no register sheets" }); continue; }
+      const reg = plainDates(BQ.loadRegister(XLSX, wb).rows);
+      const counts = {};
+      for (const s of BQ.REGISTER_SHEETS) {
+        counts[s] = reg[s].length;
+        for (const r of reg[s]) {
+          const id = String(r.ID).trim();
+          if (seen[id]) { dupes.push(id); const [ps, idx] = seen[id]; rows[ps][idx] = null; }
+          seen[id] = [s, rows[s].length]; rows[s].push(r);
+        }
+      }
+      used.push({ name: label, counts });
+      digests.push(`# From ${label}\n` + BQ.registerDigest(XLSX, wb));
+    }
+    for (const s of BQ.REGISTER_SHEETS) rows[s] = rows[s].filter(Boolean);
+    if (!used.some((u) => Object.keys(u.counts).length)) return err("reg-err", "None of these files has register sheets (Contracts, Lead Times, Personnel, DR Seats & Office, Site Distances).");
     err("reg-err");
-    const rows = plainDates(reg.rows), digest = BQ.registerDigest(XLSX, wb);
-    S.register = { name: f.name, rows, digest };
+    const good = used.filter((u) => !u.note);
+    const name = good.length === 1 ? good[0].name : `${good.length} linked files`;
+    S.register = { name, rows, digest: digests.join("\n\n"), files: used, dupes: [...new Set(dupes)] };
     renderSpecPage();
-    if (S.db) { try { await putParts("shared/register", { name: f.name, uploadedBy: S.uid || null }, { rows, digest }); S.latestReg = (await S.db.doc("shared/register").get()).data(); } catch (e) { /* kept for this session */ } }
-  });
+    if (S.db) {
+      try {
+        await putParts("shared/register", { name, files: good.map((u) => u.name), uploadedBy: S.uid || null }, { rows, digest: S.register.digest, files: used, dupes: S.register.dupes });
+        S.latestReg = (await S.db.doc("shared/register").get()).data();
+      } catch (e) { /* kept for this session */ }
+    }
+  }
   async function useLatestReg() {
-    try { const got = await getParts("shared/register"); if (!got) throw 0; S.register = { name: got.meta.name, rows: got.obj.rows, digest: got.obj.digest }; renderSpecPage(); }
+    try { const got = await getParts("shared/register"); if (!got) throw 0; S.register = { name: got.meta.name, rows: got.obj.rows, digest: got.obj.digest, files: got.obj.files, dupes: got.obj.dupes }; renderSpecPage(); }
     catch (e) { err("reg-err", "The latest register could not be loaded. Upload it instead."); }
   }
 
