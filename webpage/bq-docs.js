@@ -29,8 +29,9 @@
       siteLine = ` Best-fit site: ${rec}, with ${g} gap(s) across ${best.n} VITRO data center requirements` +
         (g ? ` (${best.gaps.slice(0, 4).map((x) => x.split(" ").slice(1).join(" ")).join(", ")}).` : ".");
     }
+    const vpct = val.verification ? ` Evidence: ${val.verification.pct}% of requirements verified (target 90%).` : "";
     const summary = `Recommendation: ${val.verdict}. ${bid.procuring_entity || ""} ${bid.title || ""} (Approved Budget for the Contract, ABC, ${abcTxt}): ` +
-      (reasons.length ? reasons.join("; ") : "all three gates pass with cited evidence") + "." + siteLine;
+      (reasons.length ? reasons.join("; ") : "all three gates pass with cited evidence") + "." + siteLine + vpct;
     const src = `Source: bid documents listed in the matrix; ${spec.name} (uploaded ${String(spec.uploaded || "").slice(0, 10)}); ` +
       `Reference Register ${register ? register : "(none; blank register used)"}.`;
     const gateRows = [
@@ -57,6 +58,12 @@
       source: "Source: bid documents and bulletins, as referenced in each row." } });
     if (openRows.length) sections.push({ heading: `Open Items at ${rec}`, table: { headers: ["Clause", "Requirement", "Rating", "What is needed"], widths: [1.2, 3.2, 1.1, 4.0],
       rows: openRows, status_col: 2, source: src + " Full list in the matrix (Open Items, Site Fit)." } });
+    const vf = val.verification;
+    if (vf && vf.todo.length) sections.push({ heading: "Evidence Needed",
+      paragraphs: [`${vf.verified} of ${vf.total} requirements (${vf.pct}%) rest on checked evidence; the target is 90%. Each line is one fix and the number of requirements it would unblock.`],
+      table: { headers: ["Where", "What to add or fix", "Rows", "Requirements"], widths: [2.2, 4.8, 0.8, 2.2],
+        rows: vf.todo.slice(0, 12).map((t) => [t.where, t.need, String(t.ids.length), t.ids.slice(0, 6).join(", ") + (t.ids.length > 6 ? "…" : "")]),
+        source: "Source: evidence checks on the matrix ratings. Full list in the matrix (Missing Evidence)." } });
     if (val.clarifications.length) sections.push({ heading: "Questions for the Procuring Entity",
       paragraphs: ["Raise these at the Pre-Bid Conference or in a written clarification before the deadline in the Instructions to Bidders; check the answers in the Supplemental/Bid Bulletin."],
       table: { headers: ["Ref", "Clause", "Area", "Question"], widths: [0.9, 1.3, 1.6, 6.2], rows: val.clarifications.map((q) => [q.id, q.clause, q.category, q.question]),
@@ -289,6 +296,18 @@
       items.map((q) => [q.id, q.clause || "", q.category || "", q.text || "", q.rating, q.clarification || q.rationale || ""]), { status: [4] });
     sh.source(r, src);
     XLSX.utils.book_append_sheet(wb, sh.finish([8, 10, 16, 70, 13, 60], { ySplit: 4 }), "Open Items");
+
+    // Missing evidence
+    if (val.verification) {
+      const vf = val.verification;
+      sh = Sheet(XLSX);
+      sh.title(`Missing evidence: ${vf.verified} of ${vf.total} verified (${vf.pct}%), target 90%`, "Bid qualification");
+      sh.source(3, "Every mandatory VITRO DC and Bidder (general) requirement that is not yet verified, and what would verify it.");
+      r = sh.table(4, ["ID", "Clause", "Category", "Requirement", "Rating", "Where", "What to add or fix"],
+        vf.items.map((it) => [it.id, it.clause, it.category, it.text, it.rating, it.where, it.need]), { status: [4] });
+      sh.source(r, src);
+      XLSX.utils.book_append_sheet(wb, sh.finish([8, 10, 16, 60, 13, 28, 60], { ySplit: 4 }), "Missing Evidence");
+    }
 
     // Clarifications
     sh = Sheet(XLSX);

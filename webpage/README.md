@@ -33,3 +33,15 @@ DOC-nn; Claude reads each once (cached 24 h) and returns register rows found in 
 plus a short summary that ratings can cite. A contract already in a register workbook (same client and
 amount) is not added again. Zip, executables, old .doc/.ppt and similar are listed as skipped.
 Limits: 50 MB per file, first 150 PDF pages, 12 scanned pages per PDF, 60,000 characters of text per file.
+
+## Verification
+Verified = Comply, Partial or Gap with cited evidence (Specifications Table cell, register row or DOC-nn)
+that passed the checks, over mandatory VITRO DC (best-fit site) and Bidder (general) rows; Partner rows are
+not counted. Results show the share against a 90% target and a grouped list of fixes (Specifications Table
+cells to fill, register rows to add, renew or source, reviews, questions); the matrix has a Missing Evidence
+sheet and the memo an Evidence Needed section.
+
+Gate 2 (delivery): Claude matches the tender scope to the register's Lead Times rows (only existing IDs are
+kept); the longest matched lead time is compared with the required days. Needed items with no lead time row
+make the gate Needs review. The tender's SLCC and delivery rows take their rating from Gates 1 and 2, citing
+the same register rows.

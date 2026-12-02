@@ -369,6 +369,64 @@
     return out;
   }
 
+  // ------------------------------------------------------------ Verification share and missing evidence
+  /* A requirement is verified when its rating (Comply, Partial or Gap) rests on cited evidence that passed the checks.
+   * Unverified and Clarify are not verified. Counted over mandatory VITRO DC and Bidder (general) rows, at the
+   * best-fit site for VITRO DC rows. Partner rows are out of scope. */
+  const WHERE_BY_CATEGORY = {
+    "Eligibility": ["Reference Register: Contracts", "Add completed contracts with amount, completion date, proof and a Source Document"],
+    "Delivery": ["Reference Register: Lead Times", "Add standard lead times (calendar days) with a Source Document"],
+    "Personnel": ["Reference Register: Personnel", "Add certified personnel (role, certification, headcount, expiry) with a Source Document"],
+    "DR seats": ["Reference Register: DR Seats & Office", "Add DR seats per site (count, fit-out, activation time) with a Source Document"],
+    "Office space": ["Specifications Table or DR Seats & Office", "Fill office space for each site, or add DR Seats & Office rows"],
+    "Certifications": ["Specifications Table or reference documents", "Fill the certificate row for each site, or add the certificate to the folder"],
+    "Commercial": ["Reference documents", "Add the company document that proves it to the linked folder"],
+    "Other": ["Reference documents", "Add a document that proves it to the linked folder"],
+  };
+  function verification(reqs, site, specIdx) {
+    const rows = reqs.filter((r) => OWN_SCOPES.includes(r.scope) && r.mandatory !== false);
+    const items = [];
+    let verified = 0;
+    for (const r of rows) {
+      const sr = r.scope === "VITRO DC" && site && r.sites && r.sites[site] ? r.sites[site] : r;
+      const rating = sr.rating || "Unverified", ev = sr.evidence || [], checks = sr.checks || [];
+      if (["Comply", "Partial", "Gap"].includes(rating) && ev.length) { verified++; continue; }
+      const base = { id: r.id, clause: r.clause || "", category: r.category || "", scope: r.scope, rating, text: r.text || "" };
+      if (rating === "Clarify") { items.push(Object.assign(base, { where: "Procuring entity", need: r.clarification || "Ask for clarification" })); continue; }
+      const down = checks.find((c) => c.startsWith("Downgraded from"));
+      if (down) {
+        const blank = down.match(/(SPEC-\d+) blank for (.+?)(;|$)/);
+        const reg = down.match(/((?:C|LT|PER|SEAT|DIST)-[\w]+) (not in register|has no Source Document|expired [\d-]+)/);
+        if (blank) {
+          const row = specIdx[blank[1]];
+          items.push(Object.assign(base, { where: "Specifications Table", key: `${blank[1]}|${blank[2]}`,
+            need: `Fill row ${blank[1].slice(5)}${row ? ` (${row.group && row.group !== row.item ? row.group + " / " : ""}${row.item})` : ""} for ${blank[2]}` }));
+        } else if (reg) {
+          const fix = reg[2] === "not in register" ? "Add the cited row" : reg[2] === "has no Source Document" ? "Add a Source Document to" : "Renew and update";
+          items.push(Object.assign(base, { where: "Reference Register", key: reg[1], need: `${fix} ${reg[1]}` }));
+        } else if (/says 'Not (available|applicable)'/.test(down)) {
+          items.push(Object.assign(base, { where: "Review", need: "Rated Comply but the Specifications Table says not available: review the rating in the matrix" }));
+        } else items.push(Object.assign(base, { where: "Review", need: down.replace(/^Downgraded from \w+: /, "Cited evidence failed: ") }));
+        continue;
+      }
+      if (["Comply", "Partial", "Gap"].includes(rating)) { items.push(Object.assign(base, { where: "Review", need: `${rating} without cited evidence: cite a table cell or register row` })); continue; }
+      const [where, need] = WHERE_BY_CATEGORY[r.category] ||
+        ["Specifications Table", `Add or fill a Specifications Table row on ${String(r.category || "this topic").toLowerCase()} for ${r.scope === "VITRO DC" && site ? site : "each site"}`];
+      items.push(Object.assign(base, { where, key: `${where}|${r.category}`, need }));
+    }
+    const total = rows.length;
+    // Group into a to-do list: one line per distinct fix, with the requirements it unblocks
+    const groups = {};
+    for (const it of items) {
+      const k = it.where + "|" + (it.key || it.id + it.need);
+      (groups[k] = groups[k] || { where: it.where, need: it.need, ids: [] }).ids.push(it.id);
+    }
+    const order = ["Specifications Table", "Reference Register", "Reference Register: Contracts", "Reference Register: Lead Times", "Reference Register: Personnel",
+      "Reference Register: DR Seats & Office", "Specifications Table or DR Seats & Office", "Specifications Table or reference documents", "Reference documents", "Review", "Procuring entity"];
+    const todo = Object.values(groups).sort((a, b) => ((order.indexOf(a.where) + 1 || 99) - (order.indexOf(b.where) + 1 || 99)) || b.ids.length - a.ids.length);
+    return { total, verified, pct: total ? Math.round(1000 * verified / total) / 10 : 0, items, todo };
+  }
+
   /** Full validation, as build_matrix.py: returns the validated summary and mutates reqs. */
   function validate({ bid, assessment, reqs, specs, register, gates }) {
     const specIdx = {}; for (const r of specs.rows) specIdx[r.id] = r;
@@ -389,7 +447,8 @@
     const g2 = (assessment.gate2 && assessment.gate2.result) || gates.gate2_delivery.result;
     const [g3] = gate3(reqs, fits, rec);
     return { verdict: verdict([g1, g2, g3]), gates: { gate1: g1, gate2: g2, gate3: g3 }, recommended_site: rec,
-      site_fit: fits, downgraded, areas: dcAreas(reqs, rec), clarifications: clarifications(reqs) };
+      site_fit: fits, downgraded, areas: dcAreas(reqs, rec), clarifications: clarifications(reqs),
+      verification: verification(reqs, rec, specIdx) };
   }
 
   // ------------------------------------------------------------ Bid package helpers (pipeline.py, extract_bid.py)
@@ -463,7 +522,7 @@
   }
 
   const BQ = { clean, asDate, iso, asNum, chunks, decode, readSpecs, specsMarkdown, summariseSpecs, loadRegister, registerDigest,
-    gate1, gate2, checkEvidence, enforce, siteFit, gate3, verdict, dcAreas, clarifications, validate,
+    gate1, gate2, checkEvidence, enforce, siteFit, gate3, verdict, dcAreas, clarifications, verification, validate,
     docType, hits, shortDoc, mergeRequirements, applyBulletins, AREAS, REGISTER_SHEETS };
   if (typeof module !== "undefined" && module.exports) module.exports = BQ;
   else root.BQ = BQ;

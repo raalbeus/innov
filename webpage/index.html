@@ -293,6 +293,13 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
       <div class="scroll"><table class="data"><thead><tr><th>Site</th><th>Fit</th><th class="num">Comply</th><th class="num">Partial</th><th class="num">Clarify</th><th class="num">Unverified</th><th class="num">Gap</th><th>Gap clauses</th></tr></thead><tbody id="res-sites"></tbody></table></div>
       <p class="source" id="res-sites-src"></p>
     </section>
+    <section class="card" id="res-missing-card">
+      <div class="eyebrow">Evidence needed</div>
+      <h2>What would make this result verified</h2>
+      <p class="muted" id="res-missing-sum"></p>
+      <div class="scroll"><table class="data"><thead><tr><th>Where</th><th>What to add or fix</th><th class="num">Rows</th><th>Requirements</th></tr></thead><tbody id="res-missing"></tbody></table></div>
+      <p class="source">Source: evidence checks on the matrix ratings. Verified means Comply, Partial or Gap with a cited Specifications Table cell, register row or reference document that passed the checks; Clarify and Unverified are not verified. Partner rows are not counted.</p>
+    </section>
     <section class="card" id="res-clar-card">
       <div class="eyebrow">Clarifications</div>
       <h2>Questions for the procuring entity</h2>
@@ -688,7 +695,14 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
         regDigest: S.register ? S.register.merged.digest : "", progress, log: logLine });
       res.failures = refFailures.concat(res.failures);
       progress("gates", 0, 1, "Checking gates and evidence");
-      S.result = finish(res, docs);
+      let lt = { ids: [], reason: "", unmatched: [] };
+      const ltRows = S.register ? S.register.merged.rows["Lead Times"] : [];
+      if (ltRows.length && res.terms.bid.delivery_days) {
+        progress("gates", 0, 1, "Matching VITRO lead times to the delivery scope");
+        try { lt = await BQAI.pickLeadTimes({ sample: S.sample, signal: S.abort.signal, bid: res.terms.bid, reqs: res.reqs, leadTimes: ltRows }); }
+        catch (e) { if (e && (e.code === "cancelled" || BQAI.FATAL.includes(e.code))) throw e; res.failures.push({ label: "lead time matching" }); logLine("Skipped: lead time matching"); }
+      }
+      S.result = finish(res, docs, lt);
       progress("gates", 1, 1, "Done");
       await saveRun(S.result);
       S.running = false; window.removeEventListener("beforeunload", guard);
@@ -703,7 +717,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     }
   }
 
-  function finish(res, docs) {
+  function finish(res, docs, lt) {
     const { terms, reqs, failures } = res;
     const bid = terms.bid;
     bid.documents = docs.map((d) => `${d.file} (${d.pages.length} pp${d.scanned.length ? ", scanned" : ""})`);
@@ -714,16 +728,33 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     const regRows = S.register ? S.register.merged.rows : {};
     const register = { rows: regRows, byId: S.register ? S.register.merged.byId : {} };
     let gates;
-    if (bid.abc_php) {
-      gates = { gate1_slcc: BQ.gate1(regRows, bid.abc_php, BQ.asDate(bid.bid_deadline), bid.slcc_window_years || 5, !!bid.slcc_excludes_ongoing_recurring),
-        gate2_delivery: BQ.gate2(regRows, bid.delivery_days, []) };
-    } else {
-      gates = { gate1_slcc: { result: "Unverified", threshold_rule_a_php: 0, notes: ["ABC not found."] },
-        gate2_delivery: { result: "Unverified", required_days: bid.delivery_days, notes: ["ABC not found."] } };
-    }
+    lt = lt || { ids: [], reason: "", unmatched: [] };
+    gates = {
+      gate1_slcc: bid.abc_php ? BQ.gate1(regRows, bid.abc_php, BQ.asDate(bid.bid_deadline), bid.slcc_window_years || 5, !!bid.slcc_excludes_ongoing_recurring)
+        : { result: "Unverified", threshold_rule_a_php: 0, notes: ["Approved Budget for the Contract (ABC) not found in the bid documents."] },
+      gate2_delivery: BQ.gate2(regRows, bid.delivery_days, lt.ids),
+    };
     const g1 = gates.gate1_slcc, g2 = gates.gate2_delivery;
+    if (!(regRows["Lead Times"] || []).length && bid.delivery_days) g2.notes = ["No lead times in the Reference Register."];
+    if (g2.result === "Pass" && lt.unmatched.length) { g2.result = "Needs review"; g2.notes.push("Some needed items have no standard lead time."); }
     assessment.gate1 = { result: g1.result, basis: g1.notes.join(" ") + (g1.threshold_rule_a_php ? ` Threshold 50% of ABC = PHP ${g1.threshold_rule_a_php.toLocaleString("en-US", { minimumFractionDigits: 2 })}.` : "") };
-    assessment.gate2 = { result: g2.result, basis: `Required ${g2.required_days ?? "?"} days. ` + g2.notes.join(" ") };
+    assessment.gate2 = { result: g2.result, basis: `Required ${g2.required_days ?? "?"} days.` +
+      (g2.selected.length ? ` Matched ${g2.selected.map((x) => `${x.id} (${x.category}, ${x.days} days)`).join("; ")}; longest ${g2.vitro_days ?? "?"} days.` : "") +
+      (lt.reason ? ` ${lt.reason}` : "") + (lt.unmatched.length ? ` No lead time row for: ${lt.unmatched.join("; ")}.` : "") + " " + g2.notes.join(" "), lead_times: lt };
+    // The tender's own SLCC and delivery rows take their rating from the gates, citing the same register rows.
+    for (const r of reqs) {
+      if (r.clause === "BDS 5.4/5.5; ITB 5.3" && g1.result !== "Unverified") {
+        const cand = [...new Set(g1.rule_a_candidates.concat(g1.rule_b_candidates.map((c) => c.single)))];
+        if (g1.result === "Fail") Object.assign(r, { rating: "Gap", evidence: g1.eligible_contracts.slice(0, 5).map((c) => c.id).concat(g1.excluded.slice(0, 5).map((c) => c.id)),
+          rationale: "No completed contract in the register meets the amount and date tests." });
+        else if (cand.length) Object.assign(r, { rating: "Partial", evidence: cand.slice(0, 5),
+          rationale: "Contracts meet the amount and date tests; similarity to the BDS definition needs review." });
+      }
+      if (r.clause === "Sec VI" && r.category === "Delivery" && g2.selected.length && ["Pass", "Fail", "Needs review"].includes(g2.result)) {
+        Object.assign(r, { rating: g2.result === "Pass" ? "Comply" : g2.result === "Fail" ? "Gap" : "Partial", evidence: g2.selected.map((x) => x.id),
+          rationale: `Longest matched lead time ${g2.vitro_days ?? "?"} days against ${g2.required_days} required.` });
+      }
+    }
     const val = BQ.validate({ bid, assessment, reqs, specs: S.confirmed.specs, register, gates });
     return { id: new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14) + "-" + Math.random().toString(16).slice(2, 8),
       at: Date.now(), title: S.title || `${bid.procuring_entity || ""}: ${bid.title || ""}`.replace(/^: |: $/g, "") || S.files[0].name,
@@ -748,14 +779,17 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     const kpi = (l, val) => `<div class="kpi"><div class="kpi-label">${esc(l)}</div><div class="kpi-value">${esc(val)}</div></div>`;
     $("res-kpis").innerHTML = kpi("Reference", b.reference_no || "-") +
       kpi("Approved Budget for the Contract (PHP)", typeof b.abc_php === "number" ? b.abc_php.toLocaleString("en-US", { minimumFractionDigits: 2 }) : "Not stated") +
-      kpi("Bid deadline", b.bid_deadline || "-") + kpi("Requirements", String(r.reqs.length));
+      kpi("Bid deadline", b.bid_deadline || "-") + kpi("Requirements", String(r.reqs.length)) +
+      (v.verification ? `<div class="kpi"><div class="kpi-label">Verified (target 90%)</div><div class="kpi-value">${v.verification.pct}%</div>
+        <div class="small">${v.verification.verified} of ${v.verification.total} requirements</div><span class="tag ${v.verification.pct >= 90 ? "green" : "amber"}">${v.verification.pct >= 90 ? "target met" : "below target"}</span></div>` : "");
     const src = `Source: ${(b.documents || []).join("; ")}; ${r.specName}; Reference Register ${r.registerName || "(none)"}.`;
     $("res-source").textContent = src;
+    const basis = [(r.assessment.gate1 || {}).basis, (r.assessment.gate2 || {}).basis, ""];
     $("res-gates").innerHTML = [
       ["1. Eligibility (SLCC)", "Bid Data Sheet (BDS) eligibility; a completed contract that meets the Single Largest Completed Contract (SLCC) requirement", v.gates.gate1],
       ["2. Delivery lead time", `Section VI Schedule of Requirements: whether the delivery period is feasible${b.delivery_days ? ` (required: ${b.delivery_days} days)` : ""}`, v.gates.gate2],
       ["3. Data center compliance", `Section VII Technical Specifications against the Specifications Table${v.recommended_site ? `, best-fit site ${v.recommended_site}` : ""}`, v.gates.gate3],
-    ].map(([g, w, res]) => `<tr><td>${esc(g)}</td><td>${esc(w)}</td><td>${tag(res)}</td></tr>`).join("");
+    ].map(([g, w, res], i) => `<tr><td>${esc(g)}</td><td>${esc(w)}${basis[i] ? `<div class="small" style="margin-top:4px">${esc(basis[i])}</div>` : ""}</td><td>${tag(res)}</td></tr>`).join("");
     $("res-gates-src").textContent = `Source: uploaded bid documents; ${r.registerName || "no Reference Register (gates 1 and 2 cannot be verified)"}; ${r.specName} for gate 3.`;
     const cnt = (c, k) => `<td class="num">${(c && c[k]) || 0}</td>`;
     $("res-areas").innerHTML = v.areas.map((a) => `<tr><td>${esc(a.area)}</td><td>${tag(a.result)}</td><td class="num">${a.n}</td>${["Comply", "Partial", "Clarify", "Unverified", "Gap"].map((k) => cnt(a.counts, k)).join("")}</tr>`).join("");
@@ -763,6 +797,14 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     $("res-sites").innerHTML = v.site_fit.map((f) => `<tr><td>${esc(f.site)}${f.site === v.recommended_site ? ' <span class="small">(recommended)</span>' : ""}</td><td>${tag(f.fit)}</td>
       ${["Comply", "Partial", "Clarify", "Unverified", "Gap"].map((k) => cnt(f.counts, k)).join("")}<td class="mono">${esc(f.gaps.map((x) => x.split(" ").slice(1).join(" ")).join(", "))}</td></tr>`).join("");
     $("res-sites-src").textContent = `Source: ${r.specName}. Ranked by gaps, then Comply count. Ratings are drafts until a reviewer signs off each row in the matrix.`;
+    const vf = v.verification;
+    $("res-missing-card").hidden = !vf || !vf.todo.length;
+    if (vf) {
+      $("res-missing-sum").textContent = `${vf.verified} of ${vf.total} requirements (${vf.pct}%) rest on checked evidence. ` +
+        (vf.pct >= 90 ? "The 90% target is met." : `To reach 90%, at least ${Math.max(0, Math.ceil(0.9 * vf.total) - vf.verified)} more need evidence.`) +
+        " Each line below is one fix and the requirements it would unblock.";
+      $("res-missing").innerHTML = vf.todo.map((t) => `<tr><td>${esc(t.where)}</td><td>${esc(t.need)}</td><td class="num">${t.ids.length}</td><td class="mono">${esc(t.ids.slice(0, 8).join(", "))}${t.ids.length > 8 ? "…" : ""}</td></tr>`).join("");
+    }
     $("res-clar-card").hidden = !v.clarifications.length;
     $("res-clar").innerHTML = v.clarifications.map((q) => `<li>${esc(q.question)} <span class="small mono">${esc(q.id)}${q.doc ? " · " + esc(q.doc) : ""}${q.clause ? " cl. " + esc(q.clause) : ""}${q.category ? " · " + esc(q.category) : ""}</span></li>`).join("");
     $("res-flags-card").hidden = !(r.assessment.flags || []).length;

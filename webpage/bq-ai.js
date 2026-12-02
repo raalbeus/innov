@@ -304,5 +304,26 @@ question to ask when rating is Clarify, else "".`;
     return { terms, reqs: rows, failures, bulletinItems: items };
   }
 
-  root.BQAI = { readPdf, qualify, groupPages, ERR_COPY, FATAL };
+  // ------------------------------------------------------------ Gate 2: which standard lead times apply
+  const LT_PICK = `You decide which of VITRO Data Centers' standard delivery lead times apply to a tender, for the
+delivery feasibility check (Gate 2). Pick ONLY lead time rows from the list below whose category and condition
+match work this tender needs VITRO to deliver (colocation set-up, cage build, DR seat fit-out, cross-connects,
+hardware procurement and similar). Do not invent rows or days. If no row fits a needed item, say so in "unmatched".`;
+  /** Returns {ids, reason, unmatched}; ids only from leadTimes. */
+  async function pickLeadTimes({ sample, signal, bid, reqs, leadTimes }) {
+    const rows = (leadTimes || []).filter((r) => r && r.ID);
+    if (!rows.length) return { ids: [], reason: "", unmatched: [] };
+    const scope = reqs.filter((r) => r.scope !== "Bidder (general)" || r.category === "Delivery")
+      .map((r) => `${r.id} [${r.scope}; ${r.category}] ${String(r.text).slice(0, 160)}`).slice(0, 150).join("\n");
+    const lts = rows.map((r) => `${r.ID}: ${r["Category"] || ""} | ${r["Description"] || ""} | ${r["Standard Lead Time (calendar days)"] ?? "?"} days | condition: ${r["Condition"] || "-"}`).join("\n");
+    const prompt = LT_PICK + `\n\nTender: ${bid.procuring_entity || ""} ${bid.title || ""}. Delivery period: ${bid.delivery_days ?? "not stated"} ${bid.delivery_basis || ""}.` +
+      `\n\n=== TENDER REQUIREMENTS ===\n${scope}\n\n=== VITRO STANDARD LEAD TIMES ===\n${lts}` +
+      `\n\nReply with only one JSON object of this shape (no prose before or after):\n{"lead_time_ids": ["LT-001"], "reason": "one sentence", "unmatched": ["needed item with no lead time row"]}`;
+    const r = await sample.json(prompt, { modelTier: "default", cache: { gcTime: 24 * 3600 * 1000 }, signal });
+    const valid = new Set(rows.map((x) => String(x.ID).trim()));
+    return { ids: [...new Set((r && r.lead_time_ids || []).map((x) => String(x).trim()).filter((x) => valid.has(x)))],
+      reason: String((r && r.reason) || ""), unmatched: (r && Array.isArray(r.unmatched) ? r.unmatched : []).map(String).slice(0, 10) };
+  }
+
+  root.BQAI = { readPdf, qualify, pickLeadTimes, groupPages, ERR_COPY, FATAL };
 })(typeof window !== "undefined" ? window : globalThis);
