@@ -354,7 +354,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     if (v === "home") renderHome();
     if (v === "spec") renderSpecPage();
     if (v === "settings") renderSettings();
-    if (v === "bid") $("bid-spec").innerHTML = `Rating against <strong>${esc(S.confirmed.name)}</strong> (${S.confirmed.summary.sites.length} sites, ${S.confirmed.summary.rows} rows)` +
+    if (v === "bid") $("bid-spec").innerHTML = `Rating against ${S.confirmed.shared ? "the latest Specifications Table, " : ""}<strong>${esc(S.confirmed.name)}</strong> (${S.confirmed.summary.sites.length} sites, ${S.confirmed.summary.rows} rows, uploaded ${esc(fmtDate(Date.parse(S.confirmed.uploaded)))})` +
       (S.register ? `, with Reference Register <strong>${esc(S.register.name)}</strong>` : ", without a Reference Register") +
       `. <button class="btn-link" type="button" data-go="spec">Change</button>`;
     window.scrollTo(0, 0);
@@ -454,17 +454,38 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     } catch (e) { err("set-err", `Settings could not be saved (${(e && e.code) || "error"}). Saving needs Edit access to this page: ask the page owner to give it to you from the Share menu.`); }
   });
 
+  // The latest saved Specifications Table and Reference Register are used automatically: on load, and again
+  // just before each run in case someone uploaded a newer one. A table or folder the user picks in this
+  // session is saved as the new latest; "Run without a register" stays off until they link one again.
   async function loadShared() {
     if (!S.db) return;
-    try { const m = await withTimeout(S.db.doc("shared/spec").get(), 10000); S.latestSpec = m.exists ? m.data() : null; } catch (e) { S.latestSpec = null; }
-    try { const m = await withTimeout(S.db.doc("shared/register").get(), 10000); S.latestReg = m.exists ? m.data() : null; } catch (e) { S.latestReg = null; }
-    if (S.view === "spec") renderSpecPage();
+    S.loadingShared = true; if (S.view === "home") renderHome();
+    try { const m = await withTimeout(S.db.doc("shared/spec").get(), 10000); S.latestSpec = m.exists ? m.data() : null; } catch (e) { /* keep what we had */ }
+    try { const m = await withTimeout(S.db.doc("shared/register").get(), 10000); S.latestReg = m.exists ? m.data() : null; } catch (e) { /* keep what we had */ }
+    const ls = S.latestSpec, lr = S.latestReg;
+    if (ls && (!S.confirmed || (S.confirmed.shared && ls.savedAt > (S.confirmed.savedAt || 0)))) {
+      try {
+        const got = await getParts("shared/spec");
+        if (got) S.confirmed = { name: got.meta.name, specs: got.obj, summary: got.meta.summary, uploaded: new Date(got.meta.savedAt).toISOString(),
+          fresh: false, shared: true, savedAt: got.meta.savedAt };
+      } catch (e) { /* the user can still upload one */ }
+    }
+    if (lr && !S.regOptOut && (!S.register || (S.register.shared && lr.savedAt > (S.register.savedAt || 0)))) {
+      try {
+        const got = await getParts("shared/register");
+        if (got && got.obj.docs) { setRegister(got.meta.name, BQRef.fromSaved(got.obj)); Object.assign(S.register, { shared: true, savedAt: got.meta.savedAt }); }
+      } catch (e) { /* run without it */ }
+    }
+    S.loadingShared = false;
+    if (!S.running && ["home", "spec", "bid"].includes(S.view)) show(S.view);
   }
 
   // ------------------------------------------------------------ home
   function renderHome() {
+    if (S.loadingShared && !S.confirmed) { $("home-next").innerHTML = `<h1>Loading the latest reference files</h1><p class="muted">Getting the latest Specifications Table and Reference Register saved on this page.</p>`; renderHistory(); return; }
     $("home-next").innerHTML = S.confirmed
-      ? `<h1>Upload the bid documents</h1><p class="muted">Specifications Table confirmed: <strong>${esc(S.confirmed.name)}</strong> (${S.confirmed.summary.sites.length} sites, ${S.confirmed.summary.rows} rows).</p>
+      ? `<h1>Upload the bid documents</h1><p class="muted">${S.confirmed.shared ? "Using the latest" : "Using"} Specifications Table <strong>${esc(S.confirmed.name)}</strong> (${S.confirmed.summary.sites.length} sites, ${S.confirmed.summary.rows} rows, uploaded ${esc(fmtDate(Date.parse(S.confirmed.uploaded)))})` +
+        (S.register ? ` and Reference Register <strong>${esc(S.register.name)}</strong>` : ", no Reference Register") + `.</p>
          <div class="row"><button class="btn" type="button" data-go="bid">Continue to step 3</button><button class="btn secondary" type="button" data-go="spec">Change Specifications Table</button></div>`
       : `<h1>Confirm the Specifications Table</h1><p class="muted">Every bid is rated against the VITRO Specifications Table. Use the latest table or upload the current one before uploading the bid documents.</p>
          <div class="row"><button class="btn" type="button" data-go="spec">Continue to step 2</button></div>`;
@@ -494,13 +515,16 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
   // ------------------------------------------------------------ step 2
   function renderSpecPage() {
     const ls = S.latestSpec;
-    $("latest-spec").innerHTML = ls
-      ? `<div class="notice neutral">Latest table: <strong>${esc(ls.name)}</strong>, ${ls.summary.sites.length} sites, ${ls.summary.rows} rows, uploaded ${esc(fmtDate(ls.savedAt))}.
-         <div class="row" style="margin-top:8px"><button class="btn" type="button" id="use-latest">Review and use the latest table</button></div></div>`
-      : `<p class="small">${S.db ? "No table has been uploaded to this page yet." : "Shared tables are not available in this view; upload the table."}</p>`;
+    const c = S.confirmed;
+    $("latest-spec").innerHTML = c && c.shared
+      ? `<div class="notice green">In use automatically: the latest table <strong>${esc(c.name)}</strong>, ${c.summary.sites.length} sites, ${c.summary.rows} rows, uploaded ${esc(fmtDate(c.savedAt))}.
+         <button class="btn-link" type="button" id="use-latest">Review it</button> · <button class="btn-link" type="button" data-go="bid">Continue to step 3</button>. Upload a newer table below to replace it for everyone.</div>`
+      : c ? `<div class="notice green">In use: <strong>${esc(c.name)}</strong> (uploaded in this session). <button class="btn-link" type="button" data-go="bid">Continue to step 3</button></div>`
+      : ls ? `<div class="notice neutral">Latest table: <strong>${esc(ls.name)}</strong>, uploaded ${esc(fmtDate(ls.savedAt))}. Loading it…</div>`
+      : `<p class="small">${S.db ? "No table has been uploaded to this page yet. Upload one: it will then be used automatically for every run." : "Shared tables are not available in this view; upload the table."}</p>`;
     const lr = S.latestReg;
     $("latest-reg").innerHTML = S.register
-      ? `<div class="notice green">In use: <strong>${esc(S.register.name)}</strong>. <button class="btn-link" type="button" id="reg-clear">Run without a register</button></div>`
+      ? `<div class="notice green">${S.register.shared ? "In use automatically (latest saved): " : "In use: "}<strong>${esc(S.register.name)}</strong>${S.register.savedAt ? `, saved ${esc(fmtDate(S.register.savedAt))}` : ""}. <button class="btn-link" type="button" id="reg-clear">Run without a register</button></div>`
       : lr ? `<div class="notice neutral">Latest linked register: <strong>${esc(lr.name)}</strong>, saved ${esc(fmtDate(lr.savedAt))}. <button class="btn-link" type="button" id="use-latest-reg">Use it</button></div>`
       : `<p class="small">No register in use.</p>`;
     renderLinked();
@@ -567,7 +591,8 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
   $("rv-confirm").addEventListener("click", async () => {
     const c = S.candidate; S.confirmed = c; show("bid");
     if (c.fresh && S.db) {
-      try { await putParts("shared/spec", { name: c.name, summary: c.summary, uploadedBy: S.uid || null }, c.specs); S.latestSpec = (await S.db.doc("shared/spec").get()).data(); c.fresh = false; }
+      try { await putParts("shared/spec", { name: c.name, summary: c.summary, uploadedBy: S.uid || null }, c.specs); S.latestSpec = (await S.db.doc("shared/spec").get()).data(); c.fresh = false;
+        c.shared = true; c.savedAt = S.latestSpec.savedAt; }
       catch (e) { $("bid-spec").insertAdjacentHTML("beforeend", `<div class="small">This table could not be saved for others (${esc(e && e.code || "error")}); it is used for your runs now.</div>`); }
     }
   });
@@ -596,6 +621,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
   }
   function setRegister(name, linked) {
     S.register = { name, linked, merged: BQRef.merge(linked) };
+    S.regOptOut = false;
     renderSpecPage();
   }
   async function saveRegister() {
@@ -604,6 +630,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
       const L = S.register.linked;
       await putParts("shared/register", { name: S.register.name, files: L.registers.length + L.docs.length + L.skipped.length, uploadedBy: S.uid || null }, BQRef.toSaved(L));
       S.latestReg = (await S.db.doc("shared/register").get()).data();
+      Object.assign(S.register, { shared: true, savedAt: S.latestReg.savedAt });
     } catch (e) { /* kept for this session */ }
   }
   async function readRefDocs(onProgress, signal) {
@@ -658,7 +685,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     if (typeof pdfjsLib === "undefined" || typeof JSZip === "undefined") return err("bid-err", "The document readers did not load. Reload the page.");
     err("bid-err");
     S.files = files; S.title = $("title").value.trim();
-    run();
+    loadShared().finally(run);
   });
   $("rerun").addEventListener("click", () => run());
   $("stop").addEventListener("click", () => { if (S.abort) S.abort.abort(); });
@@ -844,7 +871,7 @@ label.switch input { width: 18px; height: 18px; accent-color: var(--cobalt); }
     if (e.target.closest("#use-latest")) return useLatest();
     if (e.target.closest("#use-latest-reg")) return useLatestReg();
     if (e.target.closest("#reg-read")) return readDocsClick();
-    if (e.target.closest("#reg-clear")) { S.register = null; renderSpecPage(); }
+    if (e.target.closest("#reg-clear")) { S.register = null; S.regOptOut = true; renderSpecPage(); }
   });
   start();
 })();

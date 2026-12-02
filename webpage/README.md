@@ -45,3 +45,9 @@ Gate 2 (delivery): Claude matches the tender scope to the register's Lead Times 
 kept); the longest matched lead time is compared with the required days. Needed items with no lead time row
 make the gate Needs review. The tender's SLCC and delivery rows take their rating from Gates 1 and 2, citing
 the same register rows.
+
+## Latest reference files are used automatically
+Once a Specifications Table and a Reference Register (linked folder) have been uploaded, every user gets them
+automatically: they load when the page opens and are refreshed just before each run, so a newer upload by
+anyone is picked up without action. Step 3 opens straight away. Uploading a table or linking a folder in
+step 2 saves it as the new latest for everyone. "Run without a register" applies to the current session only.
